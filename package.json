@@ -29,6 +29,11 @@
       "types": "./dist/ts_version_5.5_and_above_is_required.d.ts",
       "default": "./dist/utils.js"
     },
+    "./utils/family": {
+      "types@>=5.5": "./dist/utils/family.d.ts",
+      "types": "./dist/ts_version_5.5_and_above_is_required.d.ts",
+      "default": "./dist/utils/family.js"
+    },
     "./vanilla": {
       "types@>=5.5": "./dist/vanilla.d.ts",
       "types": "./dist/ts_version_5.5_and_above_is_required.d.ts",
@@ -38,6 +43,11 @@
       "types@>=5.5": "./dist/vanilla/utils.d.ts",
       "types": "./dist/ts_version_5.5_and_above_is_required.d.ts",
       "default": "./dist/vanilla/utils.js"
+    },
+    "./vanilla/utils/family": {
+      "types@>=5.5": "./dist/vanilla/utils/family.d.ts",
+      "types": "./dist/ts_version_5.5_and_above_is_required.d.ts",
+      "default": "./dist/vanilla/utils/family.js"
     },
     "./vanilla/internals": {
       "types@>=5.5": "./dist/vanilla/internals.d.ts",

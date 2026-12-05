@@ -14,3 +14,22 @@ export { atomWithObservable } from './utils/atomWithObservable.js'
 export { unwrap } from './utils/unwrap.js'
 export { atomWithRefresh } from './utils/atomWithRefresh.js'
 export { atomWithLazy } from './utils/atomWithLazy.js'
+export {
+  atomFamily,
+  createAtomFamily,
+  createOwnedAtomFamily,
+  ownedAtomFamily,
+} from './utils/family.js'
+export type {
+  AtomFamily,
+  AtomFamilyOptions,
+  FamilyDisposeOptions,
+  FamilyDisposeResult,
+  FamilyEvent,
+  FamilyOperation,
+  FamilyOperationOutcome,
+  FamilyRemoveReason,
+  FamilySettledOutcome,
+  FamilySubmitOptions,
+  FamilyWork,
+} from './utils/family.js'
