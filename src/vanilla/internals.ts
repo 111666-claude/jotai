@@ -198,6 +198,17 @@ type AbortPromise = <T>(
   promise: PromiseLike<T>,
 ) => void
 type StoreEpochHolder = [n: EpochNumber]
+/**
+ * Monotonic lifecycle generation of a store.
+ *
+ * Unlike {@link StoreEpochHolder}, which stamps write batches for cache
+ * validity, this generation identifies the active Provider binding of the
+ * store. It is advanced when a Provider that owns/binds the store unmounts
+ * (or switches store), so async continuations and `onMount` setters captured
+ * by the ended generation can be rejected before they commit into a
+ * remounted generation that shares the same store.
+ */
+type StoreGenerationHolder = [n: number]
 
 type Store = {
   get: <Value>(atom: Atom<Value>) => Value
@@ -245,6 +256,8 @@ const KEY_registerAbortHandler = 'H'
 const KEY_abortPromise = 'A'
 // store epoch
 const KEY_storeEpochHolder = 'E'
+// store lifecycle generation (Provider unmount / store switch)
+const KEY_storeGenerationHolder = 'G'
 
 type BuildingBlocks = {
   // store state
@@ -283,6 +296,8 @@ type BuildingBlocks = {
   [KEY_abortPromise]: AbortPromise
   // store epoch
   [KEY_storeEpochHolder]: StoreEpochHolder
+  // store lifecycle generation
+  [KEY_storeGenerationHolder]: StoreGenerationHolder
 }
 
 export type {
@@ -731,8 +746,14 @@ const BUILDING_BLOCK_readAtomState: ReadAtomState = (
     buildingBlocks[KEY_setAtomStateValueOrPromise]
   const registerAbortHandler = buildingBlocks[KEY_registerAbortHandler]
   const storeEpochHolder = buildingBlocks[KEY_storeEpochHolder]
+  const storeGenerationHolder = buildingBlocks[KEY_storeGenerationHolder]
   const atomState = ensureAtomState(buildingBlocks, store, atom)
   const storeEpochNumber = storeEpochHolder[0]
+  // The lifecycle generation active when this read started. Async
+  // continuations (post-await dependency reads and promise settlement) that
+  // run after the owning Provider generation ended must not mutate the
+  // dependency graph or schedule reconciliation for a remounted generation.
+  const readStoreGeneration = storeGenerationHolder[0]
   // See if we can skip recomputing this atom.
   if (isAtomStateInitialized(atomState)) {
     if (
@@ -804,15 +825,21 @@ const BUILDING_BLOCK_readAtomState: ReadAtomState = (
       if (!prevDeps.delete(a) && !atomState.d.has(a)) {
         isDepsChanged = true
       }
-      atomState.d.set(a, aState.n)
-      if (isPromiseLike(atomState.v)) {
-        addPendingPromiseToDependency(atom, atomState.v, aState)
-      }
-      if (mountedMap.has(atom)) {
-        mountedMap.get(a)?.t.add(atom)
-      }
-      if (!isSync) {
-        scheduleMountDependencies()
+      // Only record dependency edges and mounted-graph links while this read
+      // belongs to the current store generation. A continuation resuming after
+      // the Provider unmounted (and the generation advanced) must not rebuild
+      // dependency relationships that a remounted store would inherit.
+      if (storeGenerationHolder[0] === readStoreGeneration) {
+        atomState.d.set(a, aState.n)
+        if (isPromiseLike(atomState.v)) {
+          addPendingPromiseToDependency(atom, atomState.v, aState)
+        }
+        if (mountedMap.has(atom)) {
+          mountedMap.get(a)?.t.add(atom)
+        }
+        if (!isSync) {
+          scheduleMountDependencies()
+        }
       }
     }
   }
@@ -849,6 +876,12 @@ const BUILDING_BLOCK_readAtomState: ReadAtomState = (
         controller?.abort(),
       )
       const settle = () => {
+        // A settlement from an ended generation is ignored for graph
+        // bookkeeping; the value itself is still delivered to any live
+        // continuable consumer through the promise chain.
+        if (storeGenerationHolder[0] !== readStoreGeneration) {
+          return
+        }
         if (atomState.v === valueOrPromise) {
           pruneDependencies()
         }
@@ -1019,6 +1052,7 @@ const BUILDING_BLOCK_mountAtom: MountAtom = (buildingBlocks, store, atom) => {
   const writeAtomState = buildingBlocks[KEY_writeAtomState]
   const mountAtom = buildingBlocks[KEY_mountAtom]
   const atomState = ensureAtomState(buildingBlocks, store, atom)
+  const storeGenerationHolder = buildingBlocks[KEY_storeGenerationHolder]
   let mounted = mountedMap.get(atom)
   if (!mounted) {
     // recompute atom state
@@ -1040,8 +1074,17 @@ const BUILDING_BLOCK_mountAtom: MountAtom = (buildingBlocks, store, atom) => {
         if (mountedMap.get(atom) !== mounted) {
           return
         }
+        // Generation of the store binding that owns this onMount. The
+        // Provider advances the store generation when it unmounts (or the
+        // store prop changes); an async effect continuation that reaches the
+        // retained setter afterwards belongs to an ended generation and must
+        // not commit a value into a remounted store sharing this store.
+        const mountStoreGeneration = storeGenerationHolder[0]
         let isSync = true
         const setAtom = (...args: unknown[]) => {
+          if (storeGenerationHolder[0] !== mountStoreGeneration) {
+            return undefined
+          }
           try {
             return writeAtomState(buildingBlocks, store, atom, args)
           } finally {
@@ -1244,6 +1287,22 @@ function getBuildingBlocks(store: Store): Readonly<BuildingBlocks> {
   return buildingBlocks
 }
 
+/**
+ * Advance the lifecycle generation of a store.
+ *
+ * Called by the React `Provider` when its binding to the store ends (unmount
+ * or store prop change). Code that captured the generation of an ended
+ * binding — async read continuations and the `setAtom` handed to an
+ * `onMount` hook — checks the holder and rejects its late mutations.
+ *
+ * This is an internal API subject to change without notice.
+ */
+function INTERNAL_advanceStoreGenerationRev4(store: Store): number {
+  const holder = getBuildingBlocks(store)[KEY_storeGenerationHolder]
+  holder[0] += 1
+  return holder[0]
+}
+
 function buildStore(partialBuildingBlocks?: Partial<BuildingBlocks>): Store {
   const store: Store = {
     get(atom) {
@@ -1294,6 +1353,8 @@ function buildStore(partialBuildingBlocks?: Partial<BuildingBlocks>): Store {
     [KEY_abortPromise]: BUILDING_BLOCK_abortPromise,
     // store epoch
     [KEY_storeEpochHolder]: [0],
+    // store lifecycle generation
+    [KEY_storeGenerationHolder]: [0],
   }
   const buildingBlocks: BuildingBlocks = Object.freeze({
     ...defaultBuildingBlocks,
@@ -1313,6 +1374,7 @@ export {
   buildStore as INTERNAL_buildStoreRev4,
   getBuildingBlocks as INTERNAL_getBuildingBlocksRev4,
   initializeStoreHooks as INTERNAL_initializeStoreHooksRev4,
+  INTERNAL_advanceStoreGenerationRev4,
 
   //
   // Export building block keys
@@ -1347,6 +1409,7 @@ export {
   KEY_registerAbortHandler as INTERNAL_KEY_registerAbortHandler,
   KEY_abortPromise as INTERNAL_KEY_abortPromise,
   KEY_storeEpochHolder as INTERNAL_KEY_storeEpochHolder,
+  KEY_storeGenerationHolder as INTERNAL_KEY_storeGenerationHolder,
 
   //
   // Still experimental and some of them will be gone soon

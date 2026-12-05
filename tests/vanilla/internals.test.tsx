@@ -33,6 +33,7 @@ import {
   INTERNAL_KEY_registerAbortHandler as KEY_registerAbortHandler,
   INTERNAL_KEY_setAtomStateValueOrPromise as KEY_setAtomStateValueOrPromise,
   INTERNAL_KEY_storeEpochHolder as KEY_storeEpochHolder,
+  INTERNAL_KEY_storeGenerationHolder as KEY_storeGenerationHolder,
   INTERNAL_KEY_storeGet as KEY_storeGet,
   INTERNAL_KEY_storeHooks as KEY_storeHooks,
   INTERNAL_KEY_storeSet as KEY_storeSet,
@@ -74,6 +75,7 @@ const buildingBlockKeys: (keyof INTERNAL_BuildingBlocks)[] = [
   KEY_registerAbortHandler,
   KEY_abortPromise,
   KEY_storeEpochHolder,
+  KEY_storeGenerationHolder,
 ]
 
 describe('internals', () => {
