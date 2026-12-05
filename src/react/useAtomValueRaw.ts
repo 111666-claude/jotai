@@ -1,9 +1,11 @@
 'use client'
 
-import { useDebugValue, useEffect, useReducer } from 'react'
+import { useDebugValue, useEffect, useReducer, useState } from 'react'
 import type { Atom, ExtractAtomValue } from '../vanilla.js'
 import {
+  type ReadSession,
   createContinuablePromise,
+  createReadSession,
   isPromiseLike,
 } from './continuablePromise.js'
 import { useStore } from './Provider.js'
@@ -58,6 +60,8 @@ export function useAtomValueRaw<AtomType extends Atom<unknown>>(
 
 export function useAtomValueRaw<Value>(atom: Atom<Value>, options?: Options) {
   const store = useStore(options)
+  // A stable mutable session; the lazy initializer runs once per hook instance.
+  const [readSession] = useState<ReadSession>(createReadSession)
   const [
     [valueFromReducer, storeFromReducer, atomFromReducer, subscribe],
     rerender,
@@ -82,7 +86,12 @@ export function useAtomValueRaw<Value>(atom: Atom<Value>, options?: Options) {
   useEffect(() => subscribe(rerender), [subscribe])
   useDebugValue(value)
   if (isPromiseLike(value)) {
-    return createContinuablePromise(store, value, () => store.get(atom))
+    return createContinuablePromise(
+      store,
+      value,
+      () => store.get(atom),
+      readSession,
+    )
   }
   return value
 }

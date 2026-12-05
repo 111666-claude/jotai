@@ -40,6 +40,7 @@ import {
   INTERNAL_KEY_unmountAtom as KEY_unmountAtom,
   INTERNAL_KEY_unmountCallbacks as KEY_unmountCallbacks,
   INTERNAL_KEY_unreconciledAtoms as KEY_unreconciledAtoms,
+  INTERNAL_KEY_unregisterAbortHandler as KEY_unregisterAbortHandler,
   INTERNAL_KEY_writeAtomState as KEY_writeAtomState,
 } from 'jotai/vanilla/internals'
 
@@ -72,6 +73,7 @@ const buildingBlockKeys: (keyof INTERNAL_BuildingBlocks)[] = [
   KEY_enhanceBuildingBlocks,
   KEY_abortHandlersMap,
   KEY_registerAbortHandler,
+  KEY_unregisterAbortHandler,
   KEY_abortPromise,
   KEY_storeEpochHolder,
 ]

@@ -192,6 +192,12 @@ type RegisterAbortHandler = <T>(
   promise: PromiseLike<T>,
   abortHandler: () => void,
 ) => void
+type UnregisterAbortHandler = <T>(
+  buildingBlocks: Readonly<BuildingBlocks>,
+  store: Store,
+  promise: PromiseLike<T>,
+  abortHandler: () => void,
+) => void
 type AbortPromise = <T>(
   buildingBlocks: Readonly<BuildingBlocks>,
   store: Store,
@@ -242,6 +248,7 @@ const KEY_enhanceBuildingBlocks = 'B'
 // abortable promise support
 const KEY_abortHandlersMap = 'p'
 const KEY_registerAbortHandler = 'H'
+const KEY_unregisterAbortHandler = 'j'
 const KEY_abortPromise = 'A'
 // store epoch
 const KEY_storeEpochHolder = 'E'
@@ -280,6 +287,7 @@ type BuildingBlocks = {
   // abortable promise support
   [KEY_abortHandlersMap]: AbortHandlersMap
   [KEY_registerAbortHandler]: RegisterAbortHandler
+  [KEY_unregisterAbortHandler]: UnregisterAbortHandler
   [KEY_abortPromise]: AbortPromise
   // store epoch
   [KEY_storeEpochHolder]: StoreEpochHolder
@@ -1218,6 +1226,19 @@ const BUILDING_BLOCK_registerAbortHandler: RegisterAbortHandler = (
   abortHandlers.add(abortHandler)
 }
 
+const BUILDING_BLOCK_unregisterAbortHandler: UnregisterAbortHandler = (
+  buildingBlocks,
+  _store,
+  promise,
+  abortHandler,
+) => {
+  const abortHandlersMap = buildingBlocks[KEY_abortHandlersMap]
+  const abortHandlers = abortHandlersMap.get(promise)
+  if (abortHandlers?.delete(abortHandler) && !abortHandlers.size) {
+    abortHandlersMap.delete(promise)
+  }
+}
+
 const BUILDING_BLOCK_abortPromise: AbortPromise = (
   buildingBlocks,
   _store,
@@ -1291,6 +1312,7 @@ function buildStore(partialBuildingBlocks?: Partial<BuildingBlocks>): Store {
     // abortable promise support
     [KEY_abortHandlersMap]: new WeakMap(),
     [KEY_registerAbortHandler]: BUILDING_BLOCK_registerAbortHandler,
+    [KEY_unregisterAbortHandler]: BUILDING_BLOCK_unregisterAbortHandler,
     [KEY_abortPromise]: BUILDING_BLOCK_abortPromise,
     // store epoch
     [KEY_storeEpochHolder]: [0],
@@ -1345,6 +1367,7 @@ export {
   KEY_enhanceBuildingBlocks as INTERNAL_KEY_enhanceBuildingBlocks,
   KEY_abortHandlersMap as INTERNAL_KEY_abortHandlersMap,
   KEY_registerAbortHandler as INTERNAL_KEY_registerAbortHandler,
+  KEY_unregisterAbortHandler as INTERNAL_KEY_unregisterAbortHandler,
   KEY_abortPromise as INTERNAL_KEY_abortPromise,
   KEY_storeEpochHolder as INTERNAL_KEY_storeEpochHolder,
 

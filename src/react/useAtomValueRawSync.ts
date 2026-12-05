@@ -1,9 +1,16 @@
 'use client'
 
-import { useCallback, useDebugValue, useSyncExternalStore } from 'react'
+import {
+  useCallback,
+  useDebugValue,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import type { Atom, ExtractAtomValue } from '../vanilla.js'
 import {
+  type ReadSession,
   createContinuablePromise,
+  createReadSession,
   isPromiseLike,
 } from './continuablePromise.js'
 import { useStore } from './Provider.js'
@@ -25,13 +32,20 @@ export function useAtomValueRawSync<Value>(
   options?: Options,
 ) {
   const store = useStore(options)
+  // A stable mutable session; the lazy initializer runs once per hook instance.
+  const [readSession] = useState<ReadSession>(createReadSession)
   const getSnapshot = useCallback(() => {
     const value = store.get(atom)
     if (isPromiseLike(value)) {
-      return createContinuablePromise(store, value, () => store.get(atom))
+      return createContinuablePromise(
+        store,
+        value,
+        () => store.get(atom),
+        readSession,
+      )
     }
     return value
-  }, [store, atom])
+  }, [store, atom, readSession])
   const value = useSyncExternalStore(
     useCallback((callback) => store.sub(atom, callback), [store, atom]),
     getSnapshot,
