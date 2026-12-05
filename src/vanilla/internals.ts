@@ -208,6 +208,217 @@ type Store = {
   sub: (atom: AnyAtom, listener: () => void) => () => void
 }
 
+//
+// Write transactions
+//
+// Every top-level `store.set` runs as a write transaction. While a transaction
+// is active, the state of every atom it mutates is snapshotted before the
+// first mutation. If the write throws, the snapshots are restored (recovery
+// to the last confirmed state) and the affected views are flushed, so a
+// failed multi-atom write can never leave a half-updated store.
+//
+
+type AtomStateSnapshot = {
+  readonly atom: AnyAtom
+  readonly hasV: boolean
+  readonly v: unknown
+  readonly hasE: boolean
+  readonly e: unknown
+  readonly n: EpochNumber
+  readonly hasM: boolean
+  readonly m: EpochNumber
+  /** invalidatedAtoms entry at the first touch of the atom in the transaction */
+  readonly hasInvalidation: boolean
+  readonly invalidationEpoch: EpochNumber
+}
+
+type WriteTransactionStatus = 'active' | 'committed' | 'rolled-back'
+
+type WriteTransaction = {
+  readonly id: number
+  status: WriteTransactionStatus
+  readonly snapshots: Map<AnyAtom, AtomStateSnapshot>
+  readonly prevStoreEpoch: EpochNumber
+}
+
+type TransactionHolder = { current: WriteTransaction | undefined }
+
+const transactionHolders = new WeakMap<Store, TransactionHolder>()
+
+function getTransactionHolder(store: Store): TransactionHolder {
+  let holder = transactionHolders.get(store)
+  if (!holder) {
+    holder = { current: undefined }
+    transactionHolders.set(store, holder)
+  }
+  return holder
+}
+
+let writeTransactionId = 0
+
+function beginWriteTransaction(
+  buildingBlocks: Readonly<BuildingBlocks>,
+  store: Store,
+): WriteTransaction {
+  const transaction: WriteTransaction = {
+    id: ++writeTransactionId,
+    status: 'active',
+    snapshots: new Map(),
+    prevStoreEpoch: buildingBlocks[KEY_storeEpochHolder][0],
+  }
+  getTransactionHolder(store).current = transaction
+  return transaction
+}
+
+function captureAtomStateSnapshot(
+  buildingBlocks: Readonly<BuildingBlocks>,
+  transaction: WriteTransaction | undefined,
+  atom: AnyAtom,
+): void {
+  if (!transaction || transaction.status !== 'active') {
+    return
+  }
+  if (transaction.snapshots.has(atom)) {
+    return
+  }
+  const atomState = buildingBlocks[KEY_atomStateMap].get(atom)
+  if (!atomState) {
+    return
+  }
+  const invalidationEpoch = buildingBlocks[KEY_invalidatedAtoms].get(atom)
+  transaction.snapshots.set(atom, {
+    atom,
+    hasV: 'v' in atomState,
+    v: atomState.v,
+    hasE: 'e' in atomState,
+    e: atomState.e,
+    n: atomState.n,
+    hasM: 'm' in atomState,
+    m: atomState.m ?? 0,
+    hasInvalidation: invalidationEpoch !== undefined,
+    invalidationEpoch: invalidationEpoch ?? 0,
+  })
+}
+
+function rollbackWriteTransaction(
+  buildingBlocks: Readonly<BuildingBlocks>,
+  transaction: WriteTransaction,
+): void {
+  if (transaction.status !== 'active') {
+    return
+  }
+  for (const snapshot of transaction.snapshots.values()) {
+    const atomState = buildingBlocks[KEY_atomStateMap].get(snapshot.atom)
+    if (!atomState) {
+      continue
+    }
+    if (snapshot.hasV) {
+      atomState.v = snapshot.v
+    } else {
+      delete atomState.v
+    }
+    if (snapshot.hasE) {
+      atomState.e = snapshot.e
+    } else {
+      delete atomState.e
+    }
+    atomState.n = snapshot.n
+    if (snapshot.hasM) {
+      atomState.m = snapshot.m
+    } else {
+      delete atomState.m
+    }
+    // Restore the invalidation marker so the recovery recompute sees a
+    // consistent epoch bookkeeping instead of the failed transaction's
+    // post-mutation markers.
+    const invalidatedAtoms = buildingBlocks[KEY_invalidatedAtoms]
+    if (snapshot.hasInvalidation) {
+      invalidatedAtoms.set(snapshot.atom, snapshot.invalidationEpoch)
+    } else {
+      invalidatedAtoms.delete(snapshot.atom)
+    }
+  }
+  buildingBlocks[KEY_storeEpochHolder][0] = transaction.prevStoreEpoch
+  transaction.status = 'rolled-back'
+}
+
+/**
+ * Restore the last confirmed state and flush the restored views.
+ * Returns the recovery error (if any) so the caller can preserve the
+ * original write error instead of letting a recovery failure replace it.
+ * The transaction holder is cleared before flushing so reentrant writes
+ * triggered by listeners/hooks behave as independent top-level writes.
+ */
+function recoverFailedWriteTransaction(
+  buildingBlocks: Readonly<BuildingBlocks>,
+  store: Store,
+  transaction: WriteTransaction,
+): unknown {
+  let recoveryError: unknown
+  try {
+    rollbackWriteTransaction(buildingBlocks, transaction)
+    getTransactionHolder(store).current = undefined
+    buildingBlocks[KEY_recomputeInvalidatedAtoms](buildingBlocks, store)
+    buildingBlocks[KEY_flushCallbacks](buildingBlocks, store)
+  } catch (error) {
+    recoveryError = error
+  }
+  return recoveryError
+}
+
+/**
+ * Run `fn` as a single atomic write transaction on the store.
+ *
+ * All atom writes performed synchronously inside `fn` join the transaction.
+ * On failure every touched atom is restored to its state before the
+ * transaction and the original error is rethrown. Nested calls join the
+ * outermost transaction, which owns commit and rollback.
+ *
+ * This is an internal building block used by the public transaction utility.
+ */
+function runWriteTransaction<Result>(
+  buildingBlocks: Readonly<BuildingBlocks>,
+  store: Store,
+  fn: (transaction: WriteTransaction) => Result,
+): Result {
+  const holder = getTransactionHolder(store)
+  if (holder.current) {
+    // Nested transaction joins the outermost one; the outermost owns commit.
+    return fn(holder.current)
+  }
+  const transaction = beginWriteTransaction(buildingBlocks, store)
+  const prevStoreEpochNumber = buildingBlocks[KEY_storeEpochHolder][0]
+  let result: Result
+  try {
+    result = fn(transaction)
+  } catch (error) {
+    const recoveryError = recoverFailedWriteTransaction(
+      buildingBlocks,
+      store,
+      transaction,
+    )
+    if (recoveryError !== undefined) {
+      try {
+        const maybe = error as { cause?: unknown }
+        if (maybe.cause === undefined) {
+          maybe.cause = recoveryError
+        }
+      } catch {
+        // The original error is still rethrown below even if it is frozen.
+      }
+    }
+    throw error
+  } finally {
+    holder.current = undefined
+  }
+  transaction.status = 'committed'
+  if (buildingBlocks[KEY_storeEpochHolder][0] !== prevStoreEpochNumber) {
+    buildingBlocks[KEY_recomputeInvalidatedAtoms](buildingBlocks, store)
+    buildingBlocks[KEY_flushCallbacks](buildingBlocks, store)
+  }
+  return result
+}
+
 // Building block keys (one-char for bundle size; bundlers inline the consts)
 // store state
 const KEY_atomStateMap = 'a'
@@ -865,6 +1076,11 @@ const BUILDING_BLOCK_readAtomState: ReadAtomState = (
     if (shouldThrowSynchronously(error)) {
       throw error
     }
+    captureAtomStateSnapshot(
+      buildingBlocks,
+      getTransactionHolder(store).current,
+      atom,
+    )
     delete atomState.v
     atomState.e = error
     ++atomState.n
@@ -1129,6 +1345,11 @@ const BUILDING_BLOCK_setAtomStateValueOrPromise: SetAtomStateValueOrPromise = (
   const ensureAtomState = buildingBlocks[KEY_ensureAtomState]
   const abortPromise = buildingBlocks[KEY_abortPromise]
   const atomState = ensureAtomState(buildingBlocks, store, atom)
+  captureAtomStateSnapshot(
+    buildingBlocks,
+    getTransactionHolder(store).current,
+    atom,
+  )
   const hasPrevValue = 'v' in atomState
   const prevValue = atomState.v
   if (isPromiseLike(valueOrPromise)) {
@@ -1161,20 +1382,12 @@ const BUILDING_BLOCK_storeSet: StoreSet = (
   atom,
   ...args
 ) => {
-  const flushCallbacks = buildingBlocks[KEY_flushCallbacks]
-  const recomputeInvalidatedAtoms =
-    buildingBlocks[KEY_recomputeInvalidatedAtoms]
-  const writeAtomState = buildingBlocks[KEY_writeAtomState]
-  const storeEpochHolder = buildingBlocks[KEY_storeEpochHolder]
-  const prevStoreEpochNumber = storeEpochHolder[0]
-  try {
-    return writeAtomState(buildingBlocks, store, atom, args)
-  } finally {
-    if (storeEpochHolder[0] !== prevStoreEpochNumber) {
-      recomputeInvalidatedAtoms(buildingBlocks, store)
-      flushCallbacks(buildingBlocks, store)
-    }
-  }
+  // Each top-level set is an atomic write transaction: a failure rolls
+  // back every atom touched by the write and preserves the original error.
+  // Sets performed inside an explicit transaction join that transaction.
+  return runWriteTransaction(buildingBlocks, store, () =>
+    buildingBlocks[KEY_writeAtomState](buildingBlocks, store, atom, args),
+  )
 }
 
 const BUILDING_BLOCK_storeSub: StoreSub = (
@@ -1242,6 +1455,17 @@ function getBuildingBlocks(store: Store): Readonly<BuildingBlocks> {
     return enhanceBuildingBlocks(buildingBlocks, store)
   }
   return buildingBlocks
+}
+
+/**
+ * Run a synchronous batch of writes as one atomic transaction.
+ * Exported for the public transaction utility; subject to change.
+ */
+export function INTERNAL_runTransactionRev4<Result>(
+  store: Store,
+  fn: () => Result,
+): Result {
+  return runWriteTransaction(getBuildingBlocks(store), store, () => fn())
 }
 
 function buildStore(partialBuildingBlocks?: Partial<BuildingBlocks>): Store {

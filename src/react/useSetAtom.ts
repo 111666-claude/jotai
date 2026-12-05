@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback } from 'react'
+import { useCallback, useRef } from 'react'
 import type {
   ExtractAtomArgs,
   ExtractAtomResult,
@@ -28,6 +28,14 @@ export function useSetAtom<Value, Args extends unknown[], Result>(
   options?: Options,
 ) {
   const store = useStore(options)
+  // Keep a live reference to the store of the hook's current Provider
+  // generation. The returned callback is stable per atom, so a caller that
+  // retained the setter across a Provider/store switch still writes through
+  // the store the component tree is currently bound to, instead of the
+  // superseded store captured in an older closure.
+  const storeRef = useRef(store)
+  // eslint-disable-next-line react-hooks/refs
+  storeRef.current = store
   const setAtom = useCallback(
     (...args: Args) => {
       if (process.env.NODE_ENV !== 'production' && !('write' in atom)) {
@@ -35,9 +43,9 @@ export function useSetAtom<Value, Args extends unknown[], Result>(
         // so we should check here.
         throw new Error('not writable atom')
       }
-      return store.set(atom, ...args)
+      return storeRef.current.set(atom, ...args)
     },
-    [store, atom],
+    [atom],
   )
   return setAtom
 }

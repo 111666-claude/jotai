@@ -9,6 +9,15 @@ export {
 
 export type { Store } from './vanilla/store.js'
 
+export {
+  transaction,
+  createTransactionRecovery,
+} from './vanilla/transaction.js'
+export type {
+  TransactionAction,
+  TransactionRecovery,
+} from './vanilla/transaction.js'
+
 export type {
   Getter,
   Setter,

@@ -44,6 +44,11 @@
       "types": "./dist/ts_version_5.5_and_above_is_required.d.ts",
       "default": "./dist/vanilla/internals.js"
     },
+    "./vanilla/transaction": {
+      "types@>=5.5": "./dist/vanilla/transaction.d.ts",
+      "types": "./dist/ts_version_5.5_and_above_is_required.d.ts",
+      "default": "./dist/vanilla/transaction.js"
+    },
     "./react": {
       "types@>=5.5": "./dist/react.d.ts",
       "types": "./dist/ts_version_5.5_and_above_is_required.d.ts",
