@@ -290,3 +290,104 @@ const storedNumberAtom = atomWithStorage(
   withStorageValidator(isMyNumber)(createJSONStorage()),
 )
 ```
+
+### Versioned migrations
+
+When the shape of a persisted value evolves, `atomWithStorage` supports
+opt-in schema versions with a safe migration pipeline. Without any migration
+option the atom keeps the classic flat `JSON.stringify(value)` behavior, so
+existing keys, `sessionStorage`, custom storages and SSR setup are unchanged.
+
+```js
+import { atomWithStorage, createJSONStorage } from 'jotai/utils'
+
+const userAtom = atomWithStorage(
+  'user',
+  { name: 'Guest', role: 'user' },
+  undefined,
+  {
+    version: 2,
+    // Stepwise migrations keyed by the version they upgrade FROM.
+    migrations: {
+      0: (legacy) => ({ name: legacy.name, role: 'user' }),
+      1: (v1) => ({ ...v1, role: v1.role.toUpperCase() }),
+    },
+    // Validate the COMPLETE value after the chain runs.
+    validate: (value) =>
+      typeof value === 'object' &&
+      value !== null &&
+      typeof value.name === 'string' &&
+      typeof value.role === 'string',
+  },
+)
+```
+
+You can also provide a single `migrate(value, fromVersion)` function instead
+of (or in addition to) the `migrations` chain. The same options are accepted
+by `createJSONStorage` when you want the protocol at the raw-string layer
+(for example to report invalid JSON precisely):
+
+```js
+const storage = createJSONStorage(() => window.localStorage, {
+  version: 2,
+  migrate: (value, fromVersion) => migrateUser(value, fromVersion),
+  validate: isUser,
+  onDegrade: (info) => reportToMonitoring(info),
+})
+
+const userAtom = atomWithStorage('user', defaultUser, storage)
+```
+
+#### Hydration order and degradation
+
+On read the atom:
+
+1. parses the payload and resolves its version first (flat legacy data is
+   treated as version `0`),
+2. runs the migration chain,
+3. validates the complete migrated value,
+4. only then commits the new envelope to storage and hydrates the atom once.
+
+If the JSON is invalid, the version is unknown (newer than the configured
+`version`), a migration throws, or validation fails, the atom keeps its
+`initialValue` and enters an explicit **degraded** state instead of
+diverging from storage. `onDegrade` receives a
+`{ reason, key, detectedVersion, targetVersion, cause, fallbackValue, recover }`
+object, and the atom exposes a runtime controller:
+
+```js
+const userAtom = atomWithStorage('user', defaultUser, storage, {
+  version: 2,
+  validate: isUser,
+  onStatusChange: (status) => console.log(status.phase),
+})
+
+// Programmatic / vanilla access
+userAtom.storageMigration?.getHealth()
+userAtom.storageMigration?.recover() // removes the bad entry, restores default
+```
+
+In React, `useAtomStorageStatus` subscribes to the same health state so you
+can render a recovery banner with a button calling
+`status.degrade.recover()` — recovery is runtime-only and never requires a
+reload or restart.
+
+#### Cross-tab generations
+
+Every committed envelope carries a monotonic `g` generation plus a unique
+writer id. Cross-tab updates are merged by **last confirmed generation**:
+events older than the generation already confirmed by this tab are ignored,
+so a delayed event from another tab cannot regress memory. Unsigned flat
+(legacy) writes are always applied, which keeps old clients writing during
+the migration window. The storage subscription is removed when the atom
+unmounts.
+
+#### Coexistence and rollback
+
+- New clients read flat legacy payloads (version `0`) and migrate them.
+- Migration-enabled writes use a versioned envelope at the same key; the
+  unversioned read path transparently unwraps envelopes, so rolling back the
+  feature (removing the migration options) keeps reading the same key and the
+  next classic write stores a flat payload again.
+- Unknown future versions degrade explicitly rather than attempting an
+  unsafe downgrade.
